@@ -1,0 +1,10 @@
+{
+  "name": "Replit Studio — AI App Builder",
+  "short_name": "Replit Studio",
+  "description": "Mobile-first AI app builder powered by open-source coding models with live preview and auto-bug-fixing.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e1525",
+  "theme_color": "#0e1525",
+  "orientation": "any"
+}
