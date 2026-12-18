@@ -84,6 +84,8 @@ export async function streamFromProvider({
       throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 300)}`);
     }
 
+    let emittedChars = 0;
+    let inThought = false;
     for await (const line of iterateSseLines(res.body)) {
       if (!line.startsWith("data:")) continue;
       const jsonStr = line.slice(5).trim();
@@ -92,11 +94,29 @@ export async function streamFromProvider({
         const parsed = JSON.parse(jsonStr);
         const parts = parsed.candidates?.[0]?.content?.parts || [];
         for (const p of parts) {
-          if (p.text) onTextChunk(p.text);
+          if (!p.text) continue;
+          if (p.thought) {
+            if (!inThought) {
+              inThought = true;
+              onTextChunk("<think>");
+            }
+            onTextChunk(p.text);
+          } else {
+            if (inThought) {
+              inThought = false;
+              onTextChunk("</think>");
+            }
+            onTextChunk(p.text);
+          }
+          emittedChars += p.text.length;
         }
       } catch {
         // Ignore partial chunk
       }
+    }
+    if (inThought) onTextChunk("</think>");
+    if (emittedChars === 0) {
+      throw new Error("Gemini returned an empty response. Check your model name or API quota.");
     }
     return;
   }
@@ -167,17 +187,42 @@ export async function streamFromProvider({
       throw new Error(`${provider} API error (${res.status}): ${errText.slice(0, 300)}`);
     }
 
+    let emittedChars = 0;
+    let inReasoning = false;
     for await (const line of iterateSseLines(res.body)) {
       if (!line.startsWith("data:")) continue;
       const jsonStr = line.slice(5).trim();
       if (!jsonStr || jsonStr === "[DONE]") continue;
       try {
         const parsed = JSON.parse(jsonStr);
-        const delta = parsed.choices?.[0]?.delta?.content;
-        if (delta) onTextChunk(delta);
-      } catch {
-        // Ignore partial chunk
+        if (parsed.error?.message) {
+          throw new Error(`${provider} error: ${parsed.error.message}`);
+        }
+        const delta = parsed.choices?.[0]?.delta;
+        const reasoning = delta?.reasoning_content || delta?.reasoning;
+        if (reasoning) {
+          if (!inReasoning) {
+            inReasoning = true;
+            onTextChunk("<think>");
+          }
+          onTextChunk(reasoning);
+          emittedChars += reasoning.length;
+        }
+        if (delta?.content) {
+          if (inReasoning) {
+            inReasoning = false;
+            onTextChunk("</think>");
+          }
+          onTextChunk(delta.content);
+          emittedChars += delta.content.length;
+        }
+      } catch (e) {
+        if (e.message?.startsWith(`${provider} error:`)) throw e;
       }
+    }
+    if (inReasoning) onTextChunk("</think>");
+    if (emittedChars === 0) {
+      throw new Error(`${provider} returned an empty response. Verify the model "${model}" and API key.`);
     }
     return;
   }
@@ -211,18 +256,26 @@ export async function streamFromProvider({
       throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 300)}`);
     }
 
+    let emittedChars = 0;
     for await (const line of iterateSseLines(res.body)) {
       if (!line.startsWith("data:")) continue;
       const jsonStr = line.slice(5).trim();
       if (!jsonStr) continue;
       try {
         const parsed = JSON.parse(jsonStr);
+        if (parsed.type === "error" && parsed.error?.message) {
+          throw new Error(`Anthropic error: ${parsed.error.message}`);
+        }
         if (parsed.type === "content_block_delta" && parsed.delta?.text) {
           onTextChunk(parsed.delta.text);
+          emittedChars += parsed.delta.text.length;
         }
-      } catch {
-        // Ignore partial chunk
+      } catch (e) {
+        if (e.message?.startsWith("Anthropic error:")) throw e;
       }
+    }
+    if (emittedChars === 0) {
+      throw new Error("Anthropic returned an empty response. Check your model name and API key.");
     }
     return;
   }

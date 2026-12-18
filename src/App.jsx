@@ -298,7 +298,46 @@ export default function App() {
 
   const runPromptInternal = useCallback(
     async (promptText, { errorContext = null, isAutoFix = false } = {}) => {
-      if (!currentProject || isGenerating) return;
+      if (isGenerating) return;
+
+      let activeProject = currentProject;
+      if (!activeProject) {
+        try {
+          const { projects: list } = await fetchProjects();
+          setProjects(list);
+          if (list.length > 0) {
+            const { project } = await fetchProject(list[0].id);
+            activeProject = project;
+            setCurrentProject(project);
+            setFiles(project.files || {});
+            const first = pickInitialFile(project.files);
+            setOpenTabs(first ? [first] : []);
+            setActiveFile(first);
+            setMessages(project.messages || []);
+            setSnapshots(project.snapshots || []);
+            rebuildPreview(project.files || {}, true);
+          }
+        } catch (err) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `msg_${Date.now()}_u`,
+              role: "user",
+              content: promptText,
+              timestamp: new Date().toISOString(),
+            },
+            {
+              id: `msg_${Date.now()}_err`,
+              role: "assistant",
+              content: `Unable to reach the backend server (${err.message}). Make sure the API server is running and try again.`,
+              timestamp: new Date().toISOString(),
+            },
+          ]);
+          return;
+        }
+      }
+
+      if (!activeProject) return;
 
       if (!isAutoFix) {
         autoFixBudgetRef.current = 2;
@@ -313,8 +352,18 @@ export default function App() {
       setMessages((prev) => [...prev, userMsg]);
       setIsGenerating(true);
       setStreamingState({
-        status: isAutoFix ? "Auto-diagnosing bug..." : "Starting Agent...",
+        status: isAutoFix ? "Auto-diagnosing bug..." : "Connecting to Agent...",
+        steps: [
+          {
+            id: "connect",
+            title: isAutoFix ? "Reading error trace" : "Sending prompt to Agent",
+            status: "running",
+            detail: "",
+          },
+        ],
+        thinking: "",
         plan: "",
+        assistantText: "",
         summary: "",
         activeFiles: [],
       });
@@ -325,15 +374,17 @@ export default function App() {
 
       const controller = new AbortController();
       abortRef.current = controller;
-      let latestFiles = { ...files };
+      let latestFiles = { ...(Object.keys(files).length > 0 ? files : activeProject.files || {}) };
+      let receivedTerminalEvent = false;
+      let collectedPartialText = "";
 
       try {
         await streamGenerate({
-          projectId: currentProject.id,
+          projectId: activeProject.id,
           prompt: promptText,
           errorContext,
           files: latestFiles,
-          template: currentProject.template,
+          template: activeProject.template,
           providerConfig,
           signal: controller.signal,
           onEvent: (eventType, payload) => {
@@ -341,11 +392,43 @@ export default function App() {
               setStreamingState((prev) =>
                 prev ? { ...prev, status: payload.message } : prev
               );
+            } else if (eventType === "step") {
+              setStreamingState((prev) => {
+                if (!prev) return prev;
+                const base = prev.steps.map((s) =>
+                  s.id === "connect" && s.status === "running"
+                    ? { ...s, status: "done" }
+                    : s
+                );
+                const idx = base.findIndex((s) => s.id === payload.id);
+                const nextSteps =
+                  idx >= 0
+                    ? base.map((s, i) => (i === idx ? { ...s, ...payload } : s))
+                    : [...base, payload];
+                return { ...prev, steps: nextSteps };
+              });
+            } else if (eventType === "thinking_chunk") {
+              setStreamingState((prev) =>
+                prev
+                  ? { ...prev, thinking: (prev.thinking || "") + payload.text }
+                  : prev
+              );
             } else if (eventType === "plan_chunk") {
               setStreamingState((prev) =>
                 prev ? { ...prev, plan: (prev.plan || "") + payload.text } : prev
               );
+            } else if (eventType === "assistant_chunk") {
+              collectedPartialText += payload.text || "";
+              setStreamingState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      assistantText: (prev.assistantText || "") + payload.text,
+                    }
+                  : prev
+              );
             } else if (eventType === "summary_chunk") {
+              collectedPartialText += payload.text || "";
               setStreamingState((prev) =>
                 prev
                   ? { ...prev, summary: (prev.summary || "") + payload.text }
@@ -397,6 +480,7 @@ export default function App() {
               handleCloseTab(payload.path);
               pushLog("warn", `Deleted ${payload.path}`);
             } else if (eventType === "error") {
+              receivedTerminalEvent = true;
               pushLog("error", payload.message);
               setMessages((prev) => [
                 ...prev,
@@ -408,6 +492,7 @@ export default function App() {
                 },
               ]);
             } else if (eventType === "done") {
+              receivedTerminalEvent = true;
               if (payload.files) {
                 latestFiles = payload.files;
                 setFiles(latestFiles);
@@ -416,6 +501,7 @@ export default function App() {
                 id: `msg_${Date.now()}_a`,
                 role: "assistant",
                 plan: payload.plan || undefined,
+                steps: payload.steps || undefined,
                 content: payload.summary || "Updated your app.",
                 changedFiles: payload.changedFiles || [],
                 snapshotId: payload.snapshot?.id,
@@ -425,26 +511,44 @@ export default function App() {
               if (payload.snapshot) {
                 setSnapshots((prev) => [payload.snapshot, ...prev].slice(0, 25));
               }
-              pushLog("system", "Build complete — refreshing live preview.");
-              lastBuildTimeRef.current = Date.now();
-              const bundleResult = rebuildPreview(latestFiles, true);
+              if ((payload.changedFiles || []).length > 0) {
+                pushLog("system", "Build complete — refreshing live preview.");
+                lastBuildTimeRef.current = Date.now();
+                const bundleResult = rebuildPreview(latestFiles, true);
 
-              // Immediate auto-fix if Babel compile failed right after generation
-              if (
-                bundleResult.errors.length > 0 &&
-                providerConfig.autoFix !== false &&
-                providerConfig.provider !== "demo" &&
-                autoFixBudgetRef.current > 0
-              ) {
-                autoFixBudgetRef.current -= 1;
-                const firstErr = bundleResult.errors[0];
-                pendingFixTimerRef.current = setTimeout(() => {
-                  handleFixBugRef.current?.(firstErr, true);
-                }, 400);
+                // Immediate auto-fix if Babel compile failed right after generation
+                if (
+                  bundleResult.errors.length > 0 &&
+                  providerConfig.autoFix !== false &&
+                  providerConfig.provider !== "demo" &&
+                  autoFixBudgetRef.current > 0
+                ) {
+                  autoFixBudgetRef.current -= 1;
+                  const firstErr = bundleResult.errors[0];
+                  pendingFixTimerRef.current = setTimeout(() => {
+                    handleFixBugRef.current?.(firstErr, true);
+                  }, 400);
+                }
               }
             }
           },
         });
+
+        if (!receivedTerminalEvent && !controller.signal.aborted) {
+          const fallbackMsg =
+            collectedPartialText.trim() ||
+            "The connection ended before the agent finished responding. Please try again (if using a free cloud host, it may have just woken up).";
+          pushLog("warn", "Stream closed without a completion event.");
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `msg_${Date.now()}_fallback`,
+              role: "assistant",
+              content: fallbackMsg,
+              timestamp: new Date().toISOString(),
+            },
+          ]);
+        }
       } catch (err) {
         if (err.name !== "AbortError") {
           pushLog("error", err.message);

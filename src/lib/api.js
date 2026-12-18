@@ -110,37 +110,55 @@ export async function streamGenerate({
     throw new Error(errText || `Request failed (${res.status})`);
   }
 
+  if (!res.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
+  const processFrame = (frame) => {
+    const trimmed = frame.trim();
+    if (!trimmed) return;
+    const lines = trimmed.split(/\r?\n/);
+    let eventType = "message";
+    const dataLines = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventType = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length > 0) {
+      try {
+        const payload = JSON.parse(dataLines.join("\n"));
+        onEvent(eventType, payload);
+      } catch {
+        // Ignore malformed event
+      }
+    }
+  };
+
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const frame of buffer.split(/\r?\n\r?\n/)) {
+          processFrame(frame);
+        }
+      }
+      break;
+    }
     buffer += decoder.decode(value, { stream: true });
 
-    const frames = buffer.split("\n\n");
+    const frames = buffer.split(/\r?\n\r?\n/);
     buffer = frames.pop() ?? "";
 
     for (const frame of frames) {
-      const lines = frame.split("\n");
-      let eventType = "message";
-      const dataLines = [];
-      for (const line of lines) {
-        if (line.startsWith("event:")) {
-          eventType = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trim());
-        }
-      }
-      if (dataLines.length > 0) {
-        try {
-          const payload = JSON.parse(dataLines.join("\n"));
-          onEvent(eventType, payload);
-        } catch {
-          // Ignore malformed event
-        }
-      }
+      processFrame(frame);
     }
   }
 }

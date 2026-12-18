@@ -22,11 +22,12 @@ function applyIterativeModification(prompt, files, template) {
   const notes = [];
 
   if (template === "react-tailwind" && nextFiles["src/App.jsx"]) {
-    let code = nextFiles["src/App.jsx"];
+    const originalCode = nextFiles["src/App.jsx"];
+    let code = originalCode;
 
     // Theme swaps
     if (/\b(light\s*mode|light\s*theme|white\s*background)\b/i.test(lower)) {
-      code = code
+      const updated = code
         .replace(/bg-slate-950/g, "bg-slate-50")
         .replace(/bg-slate-900\/80/g, "bg-white/95")
         .replace(/bg-slate-900/g, "bg-white")
@@ -38,17 +39,23 @@ function applyIterativeModification(prompt, files, template) {
         .replace(/border-slate-800/g, "border-slate-200")
         .replace(/border-slate-700\/60/g, "border-slate-200")
         .replace(/from-slate-950 via-slate-900 to-indigo-950/g, "from-slate-50 via-white to-indigo-50");
-      notes.push("Switched the palette to a crisp light theme");
-      changes.push("src/App.jsx");
+      if (updated !== code) {
+        code = updated;
+        notes.push("Switched the palette to a crisp light theme");
+        changes.push("src/App.jsx");
+      }
     } else if (/\b(dark\s*mode|dark\s*theme)\b/i.test(lower)) {
-      code = code
+      const updated = code
         .replace(/bg-slate-50/g, "bg-slate-950")
         .replace(/bg-white\/95/g, "bg-slate-900/80")
         .replace(/bg-white/g, "bg-slate-900")
         .replace(/text-slate-900/g, "text-white")
         .replace(/border-slate-200/g, "border-slate-800");
-      notes.push("Switched the palette to dark mode");
-      changes.push("src/App.jsx");
+      if (updated !== code) {
+        code = updated;
+        notes.push("Switched the palette to dark mode");
+        changes.push("src/App.jsx");
+      }
     }
 
     // Accent color swaps
@@ -61,12 +68,15 @@ function applyIterativeModification(prompt, files, template) {
     ];
     for (const [regex, targetColor] of colorMap) {
       if (regex.test(lower)) {
-        code = code.replace(
+        const updated = code.replace(
           /\b(indigo|emerald|purple|rose|amber|cyan|sky|blue)-(400|500|600|950)\b/g,
           `${targetColor}-$2`
         );
-        notes.push(`Updated primary accent color to ${targetColor}`);
-        if (!changes.includes("src/App.jsx")) changes.push("src/App.jsx");
+        if (updated !== code) {
+          code = updated;
+          notes.push(`Updated primary accent color to ${targetColor}`);
+          if (!changes.includes("src/App.jsx")) changes.push("src/App.jsx");
+        }
         break;
       }
     }
@@ -75,27 +85,33 @@ function applyIterativeModification(prompt, files, template) {
     const titleMatch = prompt.match(/(?:title|heading|name)\s+(?:to|=|:)\s*["']?([^"'\n]+)["']?/i);
     if (titleMatch) {
       const newTitle = titleMatch[1].trim();
-      code = code.replace(/<h1([^>]*)>[\s\S]*?<\/h1>/, `<h1$1>${newTitle}</h1>`);
-      notes.push(`Renamed heading to "${newTitle}"`);
-      if (!changes.includes("src/App.jsx")) changes.push("src/App.jsx");
+      const updated = code.replace(/<h1([^>]*)>[\s\S]*?<\/h1>/, `<h1$1>${newTitle}</h1>`);
+      if (updated !== code) {
+        code = updated;
+        notes.push(`Renamed heading to "${newTitle}"`);
+        if (!changes.includes("src/App.jsx")) changes.push("src/App.jsx");
+      }
     }
 
     // Neon glow effect
     if (/\b(neon|glow|cyberpunk)\b/i.test(lower)) {
-      code = code.replace(
+      const updated = code.replace(
         /shadow-2xl/g,
         "shadow-[0_0_45px_rgba(99,102,241,0.35)]"
       );
-      notes.push("Added neon ambient glow styling");
-      if (!changes.includes("src/App.jsx")) changes.push("src/App.jsx");
+      if (updated !== code) {
+        code = updated;
+        notes.push("Added neon ambient glow styling");
+        if (!changes.includes("src/App.jsx")) changes.push("src/App.jsx");
+      }
     }
 
-    if (changes.length > 0) {
+    if (changes.length > 0 && code !== originalCode) {
       return {
         matched: true,
         plan: notes.map((n) => `- ${n}`).join("\n"),
         files: Object.fromEntries(changes.map((p) => [p, code])),
-        summary: `${notes.join(". ")}. Updated ${changes.join(", ")}.`,
+        summary: `**Completed:** ${notes.join(". ")}.\n\n- **Updated:** ${changes.map((c) => `\`${c}\``).join(", ")}`,
       };
     }
   }
@@ -592,7 +608,16 @@ export default function App() {
 function buildSnakeFiles() {
   return {
     "src/App.jsx": `import React, { useState, useEffect, useCallback } from "react";
-import { Gamepad2, RotateCcw, Play, Pause } from "lucide-react";
+import {
+  Gamepad2,
+  RotateCcw,
+  Play,
+  Pause,
+  ArrowUp,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+} from "lucide-react";
 
 const GRID = 16;
 const INIT_SNAKE = [{ x: 8, y: 8 }, { x: 7, y: 8 }];
@@ -605,6 +630,13 @@ export default function App() {
   const [gameOver, setGameOver] = useState(false);
   const [score, setScore] = useState(0);
 
+  const steer = useCallback((next) => {
+    setDir((prev) => {
+      if (next.x === -prev.x && next.y === -prev.y) return prev;
+      return next;
+    });
+  }, []);
+
   const reset = useCallback(() => {
     setSnake(INIT_SNAKE);
     setDir({ x: 1, y: 0 });
@@ -612,18 +644,19 @@ export default function App() {
     setScore(0);
     setGameOver(false);
     setRunning(true);
+    console.log("Neon Snake restarted");
   }, []);
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === "ArrowUp" && dir.y !== 1) setDir({ x: 0, y: -1 });
-      if (e.key === "ArrowDown" && dir.y !== -1) setDir({ x: 0, y: 1 });
-      if (e.key === "ArrowLeft" && dir.x !== 1) setDir({ x: -1, y: 0 });
-      if (e.key === "ArrowRight" && dir.x !== -1) setDir({ x: 1, y: 0 });
+      if (e.key === "ArrowUp") steer({ x: 0, y: -1 });
+      if (e.key === "ArrowDown") steer({ x: 0, y: 1 });
+      if (e.key === "ArrowLeft") steer({ x: -1, y: 0 });
+      if (e.key === "ArrowRight") steer({ x: 1, y: 0 });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dir]);
+  }, [steer]);
 
   useEffect(() => {
     if (!running || gameOver) return;
@@ -639,6 +672,7 @@ export default function App() {
         ) {
           setGameOver(true);
           setRunning(false);
+          console.log("Game over! Final score:", score);
           return prev;
         }
         const next = [head, ...prev];
@@ -655,23 +689,23 @@ export default function App() {
       });
     }, 135);
     return () => clearInterval(id);
-  }, [running, gameOver, dir, food]);
+  }, [running, gameOver, dir, food, score]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6 flex flex-col items-center justify-center">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2 font-bold">
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 flex flex-col items-center justify-center">
+      <div className="bg-slate-900/95 border border-emerald-500/30 rounded-2xl p-5 shadow-[0_0_45px_rgba(16,185,129,0.22)]">
+        <div className="flex items-center justify-between mb-4 gap-4">
+          <div className="flex items-center gap-2 font-bold text-emerald-300">
             <Gamepad2 className="w-5 h-5 text-emerald-400" />
             Neon Snake
           </div>
-          <div className="font-mono text-sm px-3 py-1 rounded-lg bg-slate-950 border border-slate-800 text-emerald-400">
+          <div className="font-mono text-sm px-3 py-1 rounded-lg bg-slate-950 border border-emerald-500/30 text-emerald-400">
             Score: {score}
           </div>
         </div>
 
         <div
-          className="grid bg-slate-950 border border-slate-800 rounded-xl overflow-hidden"
+          className="grid bg-slate-950 border border-emerald-500/25 rounded-xl overflow-hidden mx-auto"
           style={{
             gridTemplateColumns: \`repeat(\${GRID}, 18px)\`,
             gridTemplateRows: \`repeat(\${GRID}, 18px)\`,
@@ -688,12 +722,12 @@ export default function App() {
                 key={idx}
                 className={
                   isHead
-                    ? "bg-emerald-400 rounded-sm"
+                    ? "bg-emerald-400 rounded-sm shadow-[0_0_10px_#34d399]"
                     : isBody
-                    ? "bg-emerald-600/80 rounded-sm"
+                    ? "bg-emerald-500/75 rounded-sm"
                     : isFood
-                    ? "bg-rose-500 rounded-full scale-75"
-                    : "border border-slate-900/50"
+                    ? "bg-rose-500 rounded-full scale-75 shadow-[0_0_10px_#f43f5e]"
+                    : "border border-slate-900/60"
                 }
               />
             );
@@ -716,8 +750,43 @@ export default function App() {
             <RotateCcw className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Touch D-Pad for Mobile Phones */}
+        <div className="mt-4 grid grid-cols-3 gap-1.5 w-36 mx-auto">
+          <div />
+          <button
+            onClick={() => steer({ x: 0, y: -1 })}
+            className="p-2.5 rounded-xl bg-slate-800 active:bg-emerald-600 flex items-center justify-center cursor-pointer"
+            aria-label="Up"
+          >
+            <ArrowUp className="w-4 h-4" />
+          </button>
+          <div />
+          <button
+            onClick={() => steer({ x: -1, y: 0 })}
+            className="p-2.5 rounded-xl bg-slate-800 active:bg-emerald-600 flex items-center justify-center cursor-pointer"
+            aria-label="Left"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => steer({ x: 0, y: 1 })}
+            className="p-2.5 rounded-xl bg-slate-800 active:bg-emerald-600 flex items-center justify-center cursor-pointer"
+            aria-label="Down"
+          >
+            <ArrowDown className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => steer({ x: 1, y: 0 })}
+            className="p-2.5 rounded-xl bg-slate-800 active:bg-emerald-600 flex items-center justify-center cursor-pointer"
+            aria-label="Right"
+          >
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+
         <p className="text-[11px] text-slate-500 mt-3 text-center">
-          Click preview and use Arrow Keys to steer
+          Use Arrow Keys or the touch D-pad to steer
         </p>
       </div>
     </div>
@@ -884,73 +953,211 @@ export default function App() {
   };
 }
 
+function buildConversationalReply(prompt, currentFiles, template) {
+  const lower = prompt.toLowerCase().trim();
+  const fileNames = Object.keys(currentFiles || {});
+  const fileListText = fileNames.length > 0 ? fileNames.map((f) => `\`${f}\``).join(", ") : "none yet";
+
+  if (/^(hi|hello|hey|yo|sup|good\s*(morning|afternoon|evening)|how\s+are\s+you)\b[!.?]*$/i.test(lower)) {
+    return {
+      steps: [
+        "Checking workspace context",
+        "Preparing assistant response",
+      ],
+      summary:
+        `Hi! I'm **Replit Agent**, ready to help you build, edit, and debug your **${template}** project.\n\n` +
+        `- **Current files:** ${fileListText}\n` +
+        `- **What I can do:** Build full apps from a prompt, tweak themes/colors/headings, explain or review your project files, and auto-fix runtime errors.\n\n` +
+        `Try asking me to build something (like *"Build a Pomodoro timer"* or *"Switch to light mode"*) or ask any question about your app!`,
+    };
+  }
+
+  if (/\b(what\s+(files|code)|list\s+files|project\s+structure|explain|summarize|summary|overview|review)\b/i.test(lower)) {
+    const details = fileNames.map((name) => {
+      const lines = String(currentFiles[name] || "").split("\n").length;
+      return `- \`${name}\` (${lines} lines)`;
+    });
+    return {
+      steps: [
+        `Inspecting ${fileNames.length} project file(s)`,
+        "Analyzing project structure and stack",
+        "Summarizing findings",
+      ],
+      summary:
+        `Here is a summary of your current **${template}** project:\n\n` +
+        (details.length > 0 ? details.join("\n") : "- No files in workspace yet.") +
+        `\n\nAsk me to modify any of these files, add a new component, or explain a specific feature.`,
+    };
+  }
+
+  if (/\b(help|what\s+can\s+you\s+do|how\s+do\s+i|capabilities|connect\s+ai|api\s+key)\b/i.test(lower)) {
+    return {
+      steps: [
+        "Reviewing available agent capabilities",
+        "Preparing usage guide",
+      ],
+      summary:
+        `**How to work with me:**\n\n` +
+        `1. **Build & Edit:** Describe an app or UI change and I'll plan it, show each step, update your files, and refresh the Live Preview.\n` +
+        `2. **Live Debugging:** If the preview hits a compile or runtime error, tap **Fix Bug** (or keep **Auto-Fix ON**) and I'll diagnose and patch it.\n` +
+        `3. **Full Frontier AI:** Open **Settings** (gear icon) to connect **Gemini, OpenAI, Anthropic, OpenRouter, Groq, Together, or Local Ollama** for unrestricted custom code generation.\n\n` +
+        `Current workspace files: ${fileListText}.`,
+    };
+  }
+
+  if (/\b(deploy|phone|mobile|host|launch|publish)\b/i.test(lower) && !/\b(build|create|make|generate)\b/i.test(lower)) {
+    return {
+      steps: [
+        "Checking project deployment readiness",
+        "Summarizing mobile launch options",
+      ],
+      summary:
+        `To launch your app on your phone:\n\n` +
+        `- **Same Wi-Fi:** Tap the **Phone** icon in the top bar for your local LAN URL.\n` +
+        `- **24/7 Cloud URL:** Push to GitHub and deploy with \`render.yaml\` (Render) or \`Dockerfile\` (Railway / Fly.io).\n` +
+        `- **Install on Home Screen:** Open the live URL in **Safari (iOS)** or **Chrome (Android)** and choose **Add to Home Screen**.\n\n` +
+        `You can also tap the **Download** button to export a standalone HTML bundle of your current preview!`,
+    };
+  }
+
+  return null;
+}
+
 function selectDemoPlanAndFiles(prompt, currentFiles, template) {
   const lower = prompt.toLowerCase();
 
-  // Check if user is asking for an iterative tweak on existing code
-  const iterative = applyIterativeModification(prompt, currentFiles, template);
-  if (iterative.matched) {
-    return iterative;
+  // Handle conversational queries without overwriting project files
+  const conversational = buildConversationalReply(prompt, currentFiles, template);
+  if (conversational) {
+    return {
+      isConversation: true,
+      steps: conversational.steps,
+      files: {},
+      summary: conversational.summary,
+    };
+  }
+
+  // Only treat as an iterative tweak when the user is NOT asking to build/create a new app
+  const isNewBuildIntent = /\b(build|create|make|generate|new|design|write)\b/i.test(lower);
+  if (!isNewBuildIntent) {
+    const iterative = applyIterativeModification(prompt, currentFiles, template);
+    if (iterative.matched) {
+      return {
+        ...iterative,
+        steps: [
+          "Inspecting existing project files",
+          "Applying requested style & content updates",
+          "Verifying updated code structure",
+        ],
+      };
+    }
   }
 
   if (/\b(pomodoro|timer|countdown|focus)\b/i.test(lower)) {
     return {
       plan: "- Create circular SVG Pomodoro timer with Focus, Short Break, and Long Break modes\n- Add session counter and integrated task checklist\n- Wire live preview interactions and console logs",
+      steps: [
+        "Designing Pomodoro state machine and timer intervals",
+        "Creating SVG progress ring & task checklist UI in src/App.jsx",
+        "Verifying responsive mobile layout",
+      ],
       files: buildPomodoroFiles(),
       summary:
-        "Built a Pomodoro Focus Timer app in `src/App.jsx` with animated SVG progress ring, mode switcher, and session task checklist. (Tip: Add a Gemini/OpenAI/Anthropic key in Settings for unrestricted custom AI generation.)",
+        `**Completed:** Built a Pomodoro Focus Timer app.\n\n` +
+        `- **Updated:** \`src/App.jsx\`\n` +
+        `- **Features:** Animated circular SVG progress ring, Focus / Short Break / Long Break modes, session counter, and an interactive task checklist.\n` +
+        `- **Next:** Tap **Preview** (or **Run**) to start the timer. *(Tip: Connect Gemini, OpenAI, Anthropic, or OpenRouter in Settings for custom AI code generation on any prompt.)*`,
     };
   }
 
   if (/\b(kanban|board|trello|sprint|columns)\b/i.test(lower)) {
     return {
       plan: "- Build 3-column Kanban board (To Do, In Progress, Done)\n- Support adding tagged cards, moving across columns, filtering, and deleting\n- Style with dark Tailwind UI",
+      steps: [
+        "Setting up board columns and card state",
+        "Implementing search filter, tag selector, and column transitions",
+        "Writing src/App.jsx and checking responsive grid",
+      ],
       files: buildKanbanFiles(),
       summary:
-        "Built an interactive Sprint Kanban Board in `src/App.jsx` with search filtering, tag categories, and column transitions.",
+        `**Completed:** Built an interactive Sprint Kanban Board.\n\n` +
+        `- **Updated:** \`src/App.jsx\`\n` +
+        `- **Features:** To Do / In Progress / Done columns, card creation with category tags, search filtering, and one-tap column movement.\n` +
+        `- **Next:** Open **Preview** to add and move cards.`,
     };
   }
 
   if (/\b(expense|budget|finance|money|tracker|spending)\b/i.test(lower)) {
     return {
       plan: "- Compute live net balance, total income, and expenses\n- Add transaction entry form and itemized ledger\n- Log recorded transactions to the console",
+      steps: [
+        "Modeling income & expense ledger state",
+        "Building balance summary cards and transaction form",
+        "Writing src/App.jsx and verifying calculations",
+      ],
       files: buildExpenseFiles(),
       summary:
-        "Built an Expense & Budget Tracker in `src/App.jsx` with live balance metrics and transaction management.",
+        `**Completed:** Built an Expense & Budget Tracker.\n\n` +
+        `- **Updated:** \`src/App.jsx\`\n` +
+        `- **Features:** Live Net Balance, Income, and Expense summary cards, transaction entry form, and delete controls.\n` +
+        `- **Next:** Open **Preview** to log income or expenses.`,
     };
   }
 
   if (/\b(snake|game|arcade|play)\b/i.test(lower)) {
     return {
       plan: "- Implement 16x16 grid game loop with collision detection\n- Add arrow-key steering, score counter, pause/resume, and restart",
+      steps: [
+        "Creating 16x16 game grid and movement tick loop",
+        "Adding collision detection, food spawning, and score tracking",
+        "Writing src/App.jsx",
+      ],
       files: buildSnakeFiles(),
       summary:
-        "Built a playable Neon Snake game in `src/App.jsx`. Click inside the Live Preview and use your arrow keys to play!",
+        `**Completed:** Built a playable Neon Snake arcade game.\n\n` +
+        `- **Updated:** \`src/App.jsx\`\n` +
+        `- **Features:** 16×16 grid, collision detection, live score counter, pause/resume, and restart.\n` +
+        `- **Next:** Click inside **Preview** and use your arrow keys to play.`,
     };
   }
 
   return {
     plan: `- Scaffold modular React components for "${titleFromPrompt(prompt)}"\n- Build interactive list, search, filter tabs, and live stats bar\n- Connect changes to the Live Preview`,
+    steps: [
+      `Analyzing request "${titleFromPrompt(prompt)}"`,
+      "Creating modular stats component in src/components/StatsBar.jsx",
+      "Building interactive workspace UI in src/App.jsx",
+    ],
     files: buildGenericCustomFiles(prompt),
-    summary: `Built "${titleFromPrompt(prompt)}" across \`src/components/StatsBar.jsx\` and \`src/App.jsx\`. For fully bespoke AI-written code on any prompt, click Settings to configure Gemini, OpenAI, Anthropic, or Ollama.`,
+    summary:
+      `**Completed:** Built **"${titleFromPrompt(prompt)}"**.\n\n` +
+      `- **Created / Updated:** \`src/components/StatsBar.jsx\`, \`src/App.jsx\`\n` +
+      `- **Features:** Interactive item creation, completion toggles, search bar, All/Active/Done filters, and live summary metrics.\n` +
+      `- **Note:** You're currently using the offline **Demo Engine**. Add a free or paid API key (Gemini, OpenRouter, Groq, OpenAI, Anthropic) in **Settings** for unrestricted custom AI generation.`,
   };
 }
 
 export async function streamFromDemoEngine({ prompt, files, template, onTextChunk }) {
   const result = selectDemoPlanAndFiles(prompt, files, template);
 
-  const fullPayload = [
-    `<plan>\n${result.plan}\n</plan>\n`,
-    ...Object.entries(result.files).map(
-      ([filePath, content]) => `<file path="${filePath}" action="write">\n${content}\n</file>\n`
-    ),
-    `<summary>\n${result.summary}\n</summary>`,
-  ].join("\n");
+  const parts = [];
+  if (result.plan) {
+    parts.push(`<plan>\n${result.plan}\n</plan>\n`);
+  }
+  for (const stepText of result.steps || []) {
+    parts.push(`<step>${stepText}</step>\n`);
+  }
+  for (const [filePath, content] of Object.entries(result.files || {})) {
+    parts.push(`<file path="${filePath}" action="write">\n${content}\n</file>\n`);
+  }
+  parts.push(`<summary>\n${result.summary}\n</summary>`);
 
-  // Stream in realistic bursts so live typing in the editor feels snappy and observable
+  const fullPayload = parts.join("\n");
+
+  // Stream in realistic bursts so live steps & typing feel snappy and observable
   const chunkSize = 48;
   for (let i = 0; i < fullPayload.length; i += chunkSize) {
     onTextChunk(fullPayload.slice(i, i + chunkSize));
-    await sleep(16);
+    await sleep(14);
   }
 }

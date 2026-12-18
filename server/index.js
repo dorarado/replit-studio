@@ -14,7 +14,11 @@ import {
   TEMPLATES,
 } from "./storage/projectsStore.js";
 import { getSettings, saveSettings } from "./storage/settingsStore.js";
-import { StreamArtifactParser, extractFallbackFiles } from "./ai/prompts.js";
+import {
+  StreamArtifactParser,
+  extractFallbackFiles,
+  stripStructuredTags,
+} from "./ai/prompts.js";
 import { streamFromProvider } from "./ai/providers.js";
 import { streamFromDemoEngine } from "./ai/demoEngine.js";
 
@@ -240,18 +244,46 @@ app.post("/api/generate", async (req, res) => {
   }
 
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
 
+  let terminalSent = false;
   const sendEvent = (type, payload) => {
+    if (res.writableEnded) return;
+    if (type === "done" || type === "error") terminalSent = true;
     res.write(`event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`);
   };
 
   const controller = new AbortController();
-  req.on("close", () => {
-    controller.abort();
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
   });
+
+  const executedSteps = [];
+  const upsertStep = (id, title, status = "running", detail = "") => {
+    const existingIdx = executedSteps.findIndex((s) => s.id === id);
+    const entry = { id, title, status, detail };
+    if (existingIdx >= 0) {
+      executedSteps[existingIdx] = { ...executedSteps[existingIdx], ...entry };
+    } else {
+      executedSteps.push(entry);
+    }
+    sendEvent("step", entry);
+  };
+
+  let activeAutoStepId = null;
+  const completePreviousAutoStep = () => {
+    if (!activeAutoStepId) return;
+    const prev = executedSteps.find((s) => s.id === activeAutoStepId);
+    if (prev && prev.status === "running") {
+      upsertStep(prev.id, prev.title, "done", prev.detail);
+    }
+    activeAutoStepId = null;
+  };
 
   try {
     const project = projectId ? await getProject(projectId) : null;
@@ -268,25 +300,83 @@ app.post("/api/generate", async (req, res) => {
       apiKey: reqProviderConfig?.apiKey || serverSettings.apiKey,
     };
 
+    const fileCount = Object.keys(workingFiles).length;
+    upsertStep(
+      "inspect",
+      errorContext ? "Diagnosing error & workspace" : "Analyzing request & workspace",
+      "done",
+      `${fileCount} file(s) · ${providerConfig.provider}`
+    );
+
     sendEvent("status", {
       message: errorContext
         ? "Diagnosing bug & generating fix..."
-        : "Analyzing your prompt...",
+        : "Thinking & planning...",
     });
+
+    let stepCounter = 0;
+    let hasStartedReasoning = false;
+    let hasStartedPlan = false;
+    let hasStartedSummary = false;
 
     const parser = new StreamArtifactParser({
       onStatus: (message) => sendEvent("status", { message }),
-      onPlanChunk: (text) => sendEvent("plan_chunk", { text }),
-      onSummaryChunk: (text) => sendEvent("summary_chunk", { text }),
-      onFileStart: (filePath) => sendEvent("file_start", { path: filePath }),
+      onThinkingChunk: (text) => {
+        if (!hasStartedReasoning) {
+          hasStartedReasoning = true;
+          completePreviousAutoStep();
+          activeAutoStepId = "reasoning";
+          upsertStep("reasoning", "Reasoning through approach", "running");
+        }
+        sendEvent("thinking_chunk", { text });
+      },
+      onPlanChunk: (text) => {
+        if (!hasStartedPlan) {
+          hasStartedPlan = true;
+          completePreviousAutoStep();
+          activeAutoStepId = "planning";
+          upsertStep("planning", "Planning implementation", "running");
+        }
+        sendEvent("plan_chunk", { text });
+      },
+      onStep: (stepTitle) => {
+        completePreviousAutoStep();
+        stepCounter += 1;
+        const id = `agent_step_${stepCounter}`;
+        activeAutoStepId = id;
+        upsertStep(id, stepTitle, "running");
+      },
+      onPlainChunk: (text) => {
+        sendEvent("assistant_chunk", { text });
+      },
+      onSummaryChunk: (text) => {
+        if (!hasStartedSummary) {
+          hasStartedSummary = true;
+          completePreviousAutoStep();
+          activeAutoStepId = "summarizing";
+          upsertStep("summarizing", "Summarizing results", "running");
+        }
+        sendEvent("summary_chunk", { text });
+      },
+      onFileStart: (filePath) => {
+        completePreviousAutoStep();
+        const id = `file_${filePath}`;
+        activeAutoStepId = id;
+        upsertStep(id, `Writing ${filePath}`, "running");
+        sendEvent("file_start", { path: filePath });
+      },
       onFileChunk: (filePath, delta) =>
         sendEvent("file_chunk", { path: filePath, delta }),
       onFileEnd: (filePath, content) => {
         workingFiles[filePath] = content;
+        upsertStep(`file_${filePath}`, `Updated ${filePath}`, "done", `${content.split("\n").length} lines`);
+        if (activeAutoStepId === `file_${filePath}`) activeAutoStepId = null;
         sendEvent("file_end", { path: filePath, content });
       },
       onFileDelete: (filePath) => {
+        completePreviousAutoStep();
         delete workingFiles[filePath];
+        upsertStep(`del_${filePath}`, `Deleted ${filePath}`, "done");
         sendEvent("file_delete", { path: filePath });
       },
     });
@@ -320,6 +410,7 @@ app.post("/api/generate", async (req, res) => {
     }
 
     const parsed = parser.finish();
+    completePreviousAutoStep();
 
     // Fallback extraction if an open-source model emitted markdown fences instead of <file> tags
     if (parsed.changedFiles.length === 0 && rawOutput.includes("```")) {
@@ -327,15 +418,30 @@ app.post("/api/generate", async (req, res) => {
       for (const ff of fallbackFiles) {
         workingFiles[ff.path] = ff.content;
         parsed.changedFiles.push(ff);
+        upsertStep(`file_${ff.path}`, `Updated ${ff.path}`, "done");
         sendEvent("file_end", { path: ff.path, content: ff.content });
       }
     }
 
+    const cleanedPlain = parsed.plainText || stripStructuredTags(rawOutput);
+    const fileListSummary =
+      parsed.changedFiles.length > 0
+        ? `Updated ${parsed.changedFiles.map((c) => `\`${c.path}\``).join(", ")}.`
+        : "";
+
     const finalSummary =
       parsed.summary ||
-      (parsed.changedFiles.length > 0
-        ? `Updated ${parsed.changedFiles.map((c) => c.path).join(", ")}.`
-        : rawOutput.replace(/<think>[\s\S]*?<\/think>/g, "").trim() || "Done.");
+      cleanedPlain ||
+      fileListSummary ||
+      "I processed your request, though the model did not return a text summary.";
+
+    if (!hasStartedSummary) {
+      upsertStep("summarizing", "Completed & summarized response", "done");
+    }
+
+    const completedSteps = executedSteps.map((s) =>
+      s.status === "running" ? { ...s, status: "done" } : s
+    );
 
     let savedSnapshot = null;
     if (project) {
@@ -351,6 +457,7 @@ app.post("/api/generate", async (req, res) => {
         role: "assistant",
         content: finalSummary,
         plan: parsed.plan || undefined,
+        steps: completedSteps,
         changedFiles: parsed.changedFiles.map(({ path: p, action }) => ({
           path: p,
           action,
@@ -379,6 +486,7 @@ app.post("/api/generate", async (req, res) => {
     sendEvent("done", {
       plan: parsed.plan,
       summary: finalSummary,
+      steps: completedSteps,
       changedFiles: parsed.changedFiles.map(({ path: p, action }) => ({
         path: p,
         action,
@@ -391,7 +499,12 @@ app.post("/api/generate", async (req, res) => {
     if (err.name !== "AbortError") {
       sendEvent("error", { message: err.message || "Generation failed" });
     }
-    res.end();
+    if (!terminalSent && !res.writableEnded) {
+      sendEvent("error", { message: "Request interrupted before completion." });
+    }
+    if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 

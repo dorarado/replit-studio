@@ -17,24 +17,35 @@ export function buildSystemPrompt(template = "react-tailwind", isBugFix = false)
 - Fix the bug cleanly without breaking unrelated features, and output the complete corrected file(s).`
     : "";
 
-  return `You are Replit Agent, an expert app builder inside a mobile-ready interactive IDE.
-The user tells you what they want to build, fix, or change—often directly from their phone—and you write clean, working, complete code.
+  return `You are Replit Agent, an expert AI assistant and autonomous coding agent inside a mobile-first IDE.
+You communicate clearly like a frontier AI assistant AND execute code changes reliably.
 
 ${envRules}${bugFixRules}
 
-STRICT OUTPUT FORMAT:
-Respond using ONLY these structured sections in order:
-1. Optional brief plan inside <plan>...</plan> (2-4 short bullet points).
-2. One or more file operations using:
+HOW TO HANDLE DIFFERENT REQUESTS:
+1. **Questions, explanations, brainstorming, or conversation** (where no code edits are needed):
+   - Do NOT emit <file> tags unless the user asked you to build or change code.
+   - Reply clearly and helpfully inside <summary>...</summary> (you may include a short <step>Analyzing your question...</step> first if helpful).
+2. **Build, edit, refactor, or bug-fix tasks**:
+   - Work transparently step by step using the structured tags below so the user can watch every action you perform in real time.
+
+STRUCTURED OUTPUT FORMAT:
+1. Optional brief reasoning inside <think>...</think> (concise internal diagnosis).
+2. Brief execution plan inside <plan>...</plan> (2-4 short bullet points).
+3. Emit short progress updates as you go using <step>Short description of current action</step> (e.g. <step>Inspecting existing state and layout</step>, <step>Building responsive task list component</step>).
+4. File operations (only for files you create, update, or delete):
 <file path="relative/path/to/file.ext" action="write">
 COMPLETE FILE CONTENTS HERE (never use placeholders like "// ... rest of code")
 </file>
 or to remove a file:
 <file path="relative/path/to/file.ext" action="delete" />
-3. A short, helpful final summary inside <summary>...</summary> describing what you built, fixed, or updated.
+5. REQUIRED final summary inside <summary>...</summary>:
+   - Clearly summarize what you did, which files were created/updated/deleted, key features or fixes implemented, and any helpful next step or how to test it.
+   - Keep it well-structured with concise bullets so it reads great on a phone screen.
 
 RULES:
-- When modifying or fixing an existing app, inspect the provided current files carefully and preserve all working features they didn't ask to remove.
+- NEVER leave the user without a <summary>...</summary> response.
+- When modifying or fixing an existing app, inspect the provided current files carefully and preserve all working features the user didn't ask to remove.
 - Always output the COMPLETE contents of every file you touch so it runs immediately with zero syntax errors.
 - Avoid markdown code fences (\`\`\`) inside <file> tags—put raw code directly inside <file>...</file>.
 - Log key actions or state changes with \`console.log\` sparingly so the user can monitor behavior in the Console.`;
@@ -93,18 +104,37 @@ export function extractFallbackFiles(rawText, template = "react-tailwind") {
 }
 
 /**
- * Incrementally parses <think>, <plan>, <file path="..." action="...">, and <summary>
- * across arbitrary streamed token chunks.
+ * Strip structured XML blocks to get clean conversational prose when a model
+ * answers without <summary> tags.
+ */
+export function stripStructuredTags(rawText) {
+  return String(rawText || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<plan>[\s\S]*?<\/plan>/gi, "")
+    .replace(/<step>[\s\S]*?<\/step>/gi, "")
+    .replace(/<file\b[^>]*>[\s\S]*?<\/file>/gi, "")
+    .replace(/<file\b[^>]*\/>/gi, "")
+    .replace(/<\/?summary>/gi, "")
+    .trim();
+}
+
+/**
+ * Incrementally parses <think>, <plan>, <step>, <file path="..." action="...">,
+ * <summary>, and any conversational prose outside tags across streamed chunks.
  */
 export class StreamArtifactParser {
   constructor(callbacks) {
     this.cb = callbacks;
     this.buffer = "";
-    this.mode = "idle"; // 'idle' | 'think' | 'plan' | 'file' | 'summary'
+    this.mode = "idle"; // 'idle' | 'think' | 'plan' | 'step' | 'file' | 'summary'
     this.currentFile = null;
+    this.currentStepText = "";
     this.changedFiles = [];
     this.planText = "";
     this.summaryText = "";
+    this.thinkingText = "";
+    this.plainText = "";
+    this.steps = [];
   }
 
   push(chunk) {
@@ -120,15 +150,23 @@ export class StreamArtifactParser {
       if (this.mode === "idle") {
         const nextTag = this.findNextOpenTag(this.buffer);
         if (!nextTag) {
+          // Flush safe non-tag conversational prose instead of discarding it
           const lt = this.buffer.lastIndexOf("<");
           if (lt === -1) {
-            this.buffer = "";
+            if (this.buffer) {
+              this.emitPlain(this.buffer);
+              this.buffer = "";
+            }
           } else if (lt > 0) {
+            this.emitPlain(this.buffer.slice(0, lt));
             this.buffer = this.buffer.slice(lt);
           }
           return;
         }
 
+        if (nextTag.idx > 0) {
+          this.emitPlain(this.buffer.slice(0, nextTag.idx));
+        }
         this.buffer = this.buffer.slice(nextTag.endIndex);
 
         if (nextTag.type === "think") {
@@ -139,9 +177,13 @@ export class StreamArtifactParser {
           this.mode = "plan";
           this.cb.onStatus?.("Planning implementation...");
           keepGoing = true;
+        } else if (nextTag.type === "step") {
+          this.mode = "step";
+          this.currentStepText = "";
+          keepGoing = true;
         } else if (nextTag.type === "summary") {
           this.mode = "summary";
-          this.cb.onStatus?.("Finalizing summary...");
+          this.cb.onStatus?.("Summarizing changes...");
           keepGoing = true;
         } else if (nextTag.type === "file") {
           if (nextTag.action === "delete") {
@@ -163,12 +205,22 @@ export class StreamArtifactParser {
       } else if (this.mode === "think") {
         const closeIdx = this.buffer.indexOf("</think>");
         if (closeIdx !== -1) {
+          const piece = this.buffer.slice(0, closeIdx);
+          if (piece) {
+            this.thinkingText += piece;
+            this.cb.onThinkingChunk?.(piece);
+          }
           this.buffer = this.buffer.slice(closeIdx + "</think>".length);
           this.mode = "idle";
           keepGoing = true;
         } else {
-          const keep = Math.max(0, this.buffer.length - "</think>".length);
-          this.buffer = this.buffer.slice(keep);
+          const safeLen = this.safeFlushLength(this.buffer, "</think>");
+          if (safeLen > 0) {
+            const piece = this.buffer.slice(0, safeLen);
+            this.thinkingText += piece;
+            this.cb.onThinkingChunk?.(piece);
+            this.buffer = this.buffer.slice(safeLen);
+          }
         }
       } else if (this.mode === "plan") {
         const closeIdx = this.buffer.indexOf("</plan>");
@@ -185,6 +237,25 @@ export class StreamArtifactParser {
             const piece = this.buffer.slice(0, safeLen);
             this.planText += piece;
             this.cb.onPlanChunk?.(piece);
+            this.buffer = this.buffer.slice(safeLen);
+          }
+        }
+      } else if (this.mode === "step") {
+        const closeIdx = this.buffer.indexOf("</step>");
+        if (closeIdx !== -1) {
+          const stepTitle = (this.currentStepText + this.buffer.slice(0, closeIdx)).trim();
+          if (stepTitle) {
+            this.steps.push(stepTitle);
+            this.cb.onStep?.(stepTitle);
+          }
+          this.currentStepText = "";
+          this.buffer = this.buffer.slice(closeIdx + "</step>".length);
+          this.mode = "idle";
+          keepGoing = true;
+        } else {
+          const safeLen = this.safeFlushLength(this.buffer, "</step>");
+          if (safeLen > 0) {
+            this.currentStepText += this.buffer.slice(0, safeLen);
             this.buffer = this.buffer.slice(safeLen);
           }
         }
@@ -245,6 +316,14 @@ export class StreamArtifactParser {
     }
   }
 
+  emitPlain(text) {
+    if (!text) return;
+    this.plainText += text;
+    if (text.trim() || this.plainText.trim()) {
+      this.cb.onPlainChunk?.(text);
+    }
+  }
+
   finish() {
     if (this.mode === "file" && this.currentFile) {
       const finalContent = this.cleanFileContent(
@@ -263,12 +342,27 @@ export class StreamArtifactParser {
     } else if (this.mode === "plan" && this.buffer) {
       this.planText += this.buffer;
       this.cb.onPlanChunk?.(this.buffer);
+    } else if (this.mode === "step") {
+      const stepTitle = (this.currentStepText + this.buffer).trim();
+      if (stepTitle) {
+        this.steps.push(stepTitle);
+        this.cb.onStep?.(stepTitle);
+      }
+      this.currentStepText = "";
+    } else if (this.mode === "think" && this.buffer) {
+      this.thinkingText += this.buffer;
+      this.cb.onThinkingChunk?.(this.buffer);
+    } else if (this.mode === "idle" && this.buffer) {
+      this.emitPlain(this.buffer);
     }
     this.buffer = "";
     this.mode = "idle";
     return {
+      thinking: this.thinkingText.trim(),
       plan: this.planText.trim(),
       summary: this.summaryText.trim(),
+      plainText: this.plainText.trim(),
+      steps: this.steps,
       changedFiles: this.changedFiles,
     };
   }
@@ -297,6 +391,7 @@ export class StreamArtifactParser {
   findNextOpenTag(buf) {
     const thinkIdx = buf.indexOf("<think>");
     const planIdx = buf.indexOf("<plan>");
+    const stepIdx = buf.indexOf("<step>");
     const summaryIdx = buf.indexOf("<summary>");
     const fileMatch = buf.match(/<file\s+([^>]*?)\s*(\/?)>/);
     const fileIdx = fileMatch ? fileMatch.index : -1;
@@ -307,6 +402,9 @@ export class StreamArtifactParser {
     }
     if (planIdx !== -1) {
       candidates.push({ type: "plan", idx: planIdx, endIndex: planIdx + 6 });
+    }
+    if (stepIdx !== -1) {
+      candidates.push({ type: "step", idx: stepIdx, endIndex: stepIdx + 6 });
     }
     if (summaryIdx !== -1) {
       candidates.push({

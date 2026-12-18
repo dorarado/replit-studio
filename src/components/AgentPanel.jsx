@@ -12,6 +12,11 @@ import {
   User,
   Wand2,
   Eye,
+  ChevronDown,
+  ChevronRight,
+  ListChecks,
+  Brain,
+  AlertCircle,
 } from "lucide-react";
 
 const STARTER_PROMPTS = [
@@ -20,6 +25,159 @@ const STARTER_PROMPTS = [
   "Build an expense & budget tracker with balance cards",
   "Build a playable Neon Snake arcade game",
 ];
+
+function renderInlineMarkdown(text) {
+  const parts = [];
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match;
+  let key = 0;
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(
+        <strong key={key++} className="font-semibold text-white">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(
+        <code
+          key={key++}
+          className="px-1.5 py-0.5 rounded bg-[#0e1525] border border-[#2b3245] font-mono text-[11px] text-[#7cc4ff]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function FormattedMessage({ text }) {
+  if (!text) return null;
+  const lines = String(text).split(/\r?\n/);
+  return (
+    <div className="space-y-1.5 break-words">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={i} className="h-1" />;
+        const bulletMatch = trimmed.match(/^[-*]\s+(.*)$/);
+        if (bulletMatch) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span className="text-[#66b2ff] mt-0.5 select-none">•</span>
+              <span className="flex-1">{renderInlineMarkdown(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+        const numMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+        if (numMatch) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span className="text-[#66b2ff] font-mono text-[11px] mt-0.5 shrink-0">
+                {numMatch[1]}
+              </span>
+              <span className="flex-1">{renderInlineMarkdown(numMatch[2])}</span>
+            </div>
+          );
+        }
+        return <div key={i}>{renderInlineMarkdown(line)}</div>;
+      })}
+    </div>
+  );
+}
+
+function StepsTimeline({ steps, collapsible = false, defaultOpen = false }) {
+  const [open, setOpen] = useState(defaultOpen);
+  if (!steps || steps.length === 0) return null;
+
+  const doneCount = steps.filter((s) => s.status === "done").length;
+
+  const list = (
+    <div className="space-y-1.5">
+      {steps.map((step, idx) => (
+        <div
+          key={step.id || idx}
+          className="flex items-start justify-between gap-2 text-[11px] leading-snug"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            {step.status === "done" ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+            ) : step.status === "error" ? (
+              <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+            ) : (
+              <Loader2 className="w-3.5 h-3.5 text-[#0079f2] animate-spin shrink-0 mt-0.5" />
+            )}
+            <span
+              className={
+                step.status === "running"
+                  ? "text-slate-100 font-medium"
+                  : "text-slate-300"
+              }
+            >
+              {step.title}
+            </span>
+          </div>
+          {step.detail && (
+            <span className="text-[10px] text-slate-500 font-mono shrink-0">
+              {step.detail}
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+
+  if (!collapsible) {
+    return (
+      <div className="rounded-lg bg-[#0e1525]/80 border border-[#2b3245] p-2.5 space-y-2">
+        <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <ListChecks className="w-3 h-3 text-[#66b2ff]" />
+            Agent Steps
+          </span>
+          <span className="text-slate-500">
+            {doneCount}/{steps.length}
+          </span>
+        </div>
+        {list}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mb-2.5 rounded-lg bg-[#0e1525]/70 border border-[#2b3245]/90 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] font-medium text-slate-300 hover:text-white hover:bg-[#2b3245]/30 transition cursor-pointer"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <ListChecks className="w-3.5 h-3.5 text-emerald-400" />
+          <span>Completed {steps.length} steps</span>
+        </span>
+        {open ? (
+          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+        )}
+      </button>
+      {open && (
+        <div className="px-2.5 pb-2.5 pt-1 border-t border-[#2b3245]/70">
+          {list}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function AgentPanel({
   messages,
@@ -35,6 +193,7 @@ export default function AgentPanel({
   isGenerating,
 }) {
   const [input, setInput] = useState("");
+  const [showThinking, setShowThinking] = useState(false);
   const scrollRef = useRef(null);
 
   useEffect(() => {
@@ -57,6 +216,9 @@ export default function AgentPanel({
       handleSubmit();
     }
   };
+
+  const liveNarrative =
+    streamingState?.summary || streamingState?.assistantText || "";
 
   return (
     <aside className="flex flex-col h-full bg-[#151c2c] md:border-r border-[#2b3245] select-text">
@@ -128,16 +290,24 @@ export default function AgentPanel({
                   : "bg-[#1c2333] border border-[#2b3245] text-slate-200"
               }`}
             >
+              {msg.role === "assistant" && msg.steps && msg.steps.length > 0 && (
+                <StepsTimeline steps={msg.steps} collapsible={true} defaultOpen={false} />
+              )}
+
               {msg.plan && (
-                <div className="mb-2.5 pb-2 border-b border-[#2b3245]/80 text-xs md:text-[11px] text-slate-300 whitespace-pre-wrap">
+                <div className="mb-2.5 pb-2 border-b border-[#2b3245]/80 text-xs md:text-[11px] text-slate-300">
                   <div className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] mb-1">
                     Plan
                   </div>
-                  {msg.plan}
+                  <FormattedMessage text={msg.plan} />
                 </div>
               )}
 
-              <div className="whitespace-pre-wrap">{msg.content}</div>
+              {msg.role === "user" ? (
+                <div className="whitespace-pre-wrap">{msg.content}</div>
+              ) : (
+                <FormattedMessage text={msg.content} />
+              )}
 
               {msg.changedFiles && msg.changedFiles.length > 0 && (
                 <div className="mt-3 pt-2.5 border-t border-[#2b3245]/80 space-y-1.5">
@@ -194,16 +364,45 @@ export default function AgentPanel({
               <div className="w-5 h-5 rounded-full bg-gradient-to-br from-[#f26207] to-[#ff8c38] flex items-center justify-center text-white">
                 <Loader2 className="w-3 h-3 animate-spin" />
               </div>
-              <span>{streamingState.status || "Building..."}</span>
+              <span>{streamingState.status || "Working..."}</span>
             </div>
 
-            <div className="rounded-xl px-3.5 py-2.5 text-xs bg-[#1c2333] border border-[#0079f2]/40 space-y-2.5">
+            <div className="rounded-xl px-3.5 py-2.5 text-sm md:text-xs bg-[#1c2333] border border-[#0079f2]/40 space-y-2.5">
+              {streamingState.steps && streamingState.steps.length > 0 && (
+                <StepsTimeline steps={streamingState.steps} collapsible={false} />
+              )}
+
+              {streamingState.thinking && (
+                <div className="rounded-lg bg-[#0e1525]/60 border border-[#2b3245] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowThinking((v) => !v)}
+                    className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Brain className="w-3 h-3 text-purple-400" />
+                      Thought process
+                    </span>
+                    {showThinking ? (
+                      <ChevronDown className="w-3 h-3" />
+                    ) : (
+                      <ChevronRight className="w-3 h-3" />
+                    )}
+                  </button>
+                  {showThinking && (
+                    <div className="px-2.5 pb-2 text-[11px] text-slate-400 whitespace-pre-wrap border-t border-[#2b3245]/60 pt-1.5 max-h-36 overflow-auto">
+                      {streamingState.thinking}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {streamingState.plan && (
-                <div className="text-[11px] text-slate-300 whitespace-pre-wrap">
+                <div className="text-xs md:text-[11px] text-slate-300">
                   <div className="font-semibold text-slate-400 uppercase tracking-wider text-[10px] mb-1">
                     Plan
                   </div>
-                  {streamingState.plan}
+                  <FormattedMessage text={streamingState.plan} />
                 </div>
               )}
 
@@ -231,9 +430,9 @@ export default function AgentPanel({
                 </div>
               )}
 
-              {streamingState.summary && (
-                <div className="text-slate-200 whitespace-pre-wrap pt-1 border-t border-[#2b3245]/70">
-                  {streamingState.summary}
+              {liveNarrative && (
+                <div className="text-slate-200 pt-2 border-t border-[#2b3245]/70">
+                  <FormattedMessage text={liveNarrative} />
                 </div>
               )}
             </div>
@@ -272,7 +471,7 @@ export default function AgentPanel({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Tell the AI what to build, change, or fix..."
+            placeholder="Ask a question or tell the Agent what to build, change, or fix..."
             className="w-full bg-transparent text-base md:text-xs text-slate-100 placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
           />
           <div className="flex items-center justify-between pt-1.5">
@@ -280,7 +479,7 @@ export default function AgentPanel({
               Enter to send · Shift+Enter newline
             </span>
             <span className="text-[10px] text-slate-500 sm:hidden">
-              Mobile Builder
+              Mobile AI Agent
             </span>
             {isGenerating ? (
               <button
@@ -298,7 +497,7 @@ export default function AgentPanel({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0079f2] hover:bg-[#0091ff] disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-white transition cursor-pointer"
               >
                 <Send className="w-3 h-3" />
-                Build
+                Send
               </button>
             )}
           </div>
